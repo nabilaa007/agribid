@@ -1,784 +1,688 @@
-let currentUser = null;
-let loadedLots = [];
-let lastMarketReport = null;
+"use strict";
+const $ = (id) => document.getElementById(id);
+const escapeHTML = (value) =>
+  String(value ?? "—").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
+const money = (n) => (n == null ? "—" : Number(n).toFixed(2));
+const yes = (n) => n === true || Number(n) === 1;
+const norm = (value) => String(value).trim().toLowerCase();
+let user,
+  page,
+  revision = 0,
+  bidTab = "All bids",
+  category = "All",
+  selectedCrop = "";
+const buyer = () => user.role === "Buyer";
+const uno = () => user.role === "UNO";
 
-async function checkSession() {
-  const res = await fetch("/api/me");
-  if (res.ok) {
-    currentUser = await res.json();
-    document.getElementById("loginBox").classList.add("hidden");
-    document.getElementById("dashboardBox").classList.remove("hidden");
-    document.getElementById("userInfo").innerText = `${currentUser.name} — Role: ${currentUser.role}`;
-    renderDashboard();
-  } else {
-    currentUser = null;
-    document.getElementById("dashboardBox").classList.add("hidden");
-    document.getElementById("loginBox").classList.remove("hidden");
+// The menu controls visibility. FastAPI must still authorize each operation.
+const menus = {
+  Buyer: { crops: "Browse Crops", lots: "Crop Lots", bids: "Bids", prices: "Price History" },
+  "Krishi Officer": {
+    verify: "Crop Verification",
+    lots: "Lot Management",
+    crops: "Crop Listings",
+    prices: "Price History",
+  },
+  UNO: {
+    crops: "Bidding Rules",
+    bids: "Bids",
+    lots: "Lot Management",
+    verify: "Verification Records",
+    prices: "Price History",
+    reports: "Reports",
+  },
+};
+
+function message(id, text, kind = "error") {
+  $(id).className = text ? kind : "";
+  $(id).textContent = text;
+}
+
+async function api(path, method = "GET", payload) {
+  const options = { method, cache: "no-store" };
+  if (payload) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(payload);
   }
-}
-
-async function login() {
-  const email = document.getElementById("email").value;
-  const password = document.getElementById("password").value;
-
-  const res = await fetch("/api/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password })
-  });
-
-  const data = await res.json();
-  if (res.ok) {
-    document.getElementById("msg").innerText = "";
-    checkSession();
-  } else {
-    document.getElementById("msg").innerText = data.detail;
+  let response;
+  try {
+    response = await fetch("/api/" + path, options);
+  } catch {
+    throw Error("Cannot reach /api/" + path + ". Check the FastAPI server.");
   }
-}
-
-async function logout() {
-  await fetch("/api/logout", { method: "POST" });
-  checkSession();
-}
-
-// ==========================================
-// DASHBOARD: All 6 Core Features (1, 2, 4, 5, 7, 8)
-// ==========================================
-async function renderDashboard() {
-  const panel = document.getElementById("rolePanel");
-  panel.innerHTML = `
-    <div class="section">
-      <h3>Active Crops, Verification Status & UNO Rules</h3>
-      <table id="cropsTable"></table>
-    </div>
-    <div id="actionSection" class="section"></div>
-    <div class="section">
-      <h3>Feature 7: Crop Lot Aggregation & Combined Bidding</h3>
-      <table id="lotsTable"></table>
-      <div id="lotBidSection"></div>
-    </div>
-    <div class="section">
-      <h3>Feature 5: Suspicious Bid Flagging & Review</h3>
-      <label>
-        <input type="checkbox" id="flaggedOnlyCheck" onchange="loadBidsMonitor()">
-        Show Flagged Bids Only
-      </label>
-      <span id="flagSummary" style="margin-left: 12px;"></span>
-      <p id="flagMsg"></p>
-      <table id="bidsMonitorTable"></table>
-    </div>
-    <div class="section">
-      <h3>Feature 2: Krishi Officer Verification Records</h3>
-      <p id="lotAssignMsg"></p>
-      <table id="inspectionsTable"></table>
-    </div>
-    <div class="section">
-      <h3>Feature 4: Historical Price Comparison</h3>
-      <table id="priceCompTable"></table>
-      <label for="historyCropSelect"><b>View Price Timeline for:</b></label>
-      <select id="historyCropSelect" onchange="loadCropTimeline()"></select>
-      <h4>Daily Historical Bid Prices</h4>
-      <table id="dailyBidsTable"></table>
-      <h4>UNO Reference Price History</h4>
-      <table id="ruleHistoryTable"></table>
-    </div>
-    <div class="section">
-      <h3>Feature 8: Supply, Demand & Price Reports</h3>
-      <label for="reportCategoryFilter"><b>Filter by Category:</b></label>
-      <select id="reportCategoryFilter" onchange="loadMarketReport()">
-        <option value="All">All Categories</option>
-      </select>
-      <button onclick="downloadReportCSV()">Download CSV Report</button>
-      <h4>Overall Market Summary</h4>
-      <table id="marketSummaryTable"></table>
-      <h4>Crop-Level Supply, Demand & Price Report</h4>
-      <table id="cropReportTable"></table>
-      <h4>Category Breakdown</h4>
-      <table id="categorySummaryTable"></table>
-    </div>
-  `;
-
-  await loadCropsAndActions();
-  await loadLots();
-  await loadBidsMonitor();
-  await loadInspections();
-  await loadPriceComparison();
-  await loadMarketReport();
-}
-
-async function loadCropsAndActions() {
-  const res = await fetch("/api/crops-with-rules");
-  const crops = await res.json();
-
-  let rows = `
-    <tr>
-      <th>Crop</th>
-      <th>Verification Gate</th>
-      <th>Ref Price</th>
-      <th>Allowed Range</th>
-      <th>Min Inc</th>
-      <th>Highest Bid</th>
-      <th>Status</th>
-    </tr>
-  `;
-  let options = "";
-
-  crops.forEach(c => {
-    const isVerified = Number(c.verified_quantity) > 0;
-    const gateText = isVerified
-      ? `<span class="ok">Verified (${c.verified_quantity} ${c.unit}, ${c.verified_grade})</span>`
-      : `<span class="err">Unverified (Locked)</span>`;
-    const status = c.is_expired ? "Closed" : "Open";
-
-    rows += `
-      <tr>
-        <td>${c.crop_name}</td>
-        <td>${gateText}</td>
-        <td>${c.reference_price}</td>
-        <td>${c.min_allowed_price} – ${c.max_allowed_price}</td>
-        <td>+${c.min_bid_increment}</td>
-        <td><b>${c.highest_bid}</b></td>
-        <td>${status}</td>
-      </tr>
-    `;
-    options += `<option value="${c.crop_id}">${c.crop_name} ${isVerified ? "" : "(Unverified)"}</option>`;
-  });
-
-  document.getElementById("cropsTable").innerHTML = rows;
-
-  const actionDiv = document.getElementById("actionSection");
-  if (currentUser.role === "Buyer") {
-    actionDiv.innerHTML = `
-      <h4>Place a Per-Unit Bid (Buyer)</h4>
-      <select id="bidCropId">${options}</select>
-      <input id="bidAmount" type="number" step="0.5" placeholder="Unit Bid (BDT)">
-      <button onclick="placeBid()">Submit Bid</button>
-      <p id="actionMsg"></p>
-    `;
-  } else if (currentUser.role === "UNO") {
-    actionDiv.innerHTML = `
-      <h4>Set / Update UNO Bidding Rule</h4>
-      <select id="ruleCropId">${options}</select><br>
-      <input id="refPrice" type="number" step="0.5" placeholder="Ref Price (e.g. 70)">
-      <input id="minPct" type="number" step="1" placeholder="Min % (e.g. 90)">
-      <input id="maxPct" type="number" step="1" placeholder="Max % (e.g. 120)"><br>
-      <input id="minInc" type="number" step="0.5" placeholder="Min Increment (e.g. 2)">
-      <input id="maxDur" type="number" step="1" placeholder="Duration Hours (e.g. 48)">
-      <button onclick="saveRule()">Save Active Rule</button>
-      <p id="actionMsg"></p>
-    `;
-  } else if (currentUser.role === "Krishi Officer") {
-    actionDiv.innerHTML = `
-      <h4>Verify Crop Quality & Assign Lot (Krishi Officer)</h4>
-      <select id="inspCropId">${options}</select><br>
-      <input id="inspQty" type="number" step="1" placeholder="Verified Qty (e.g. 250)">
-      <select id="inspGrade">
-        <option value="Grade A">Grade A</option>
-        <option value="Grade B">Grade B</option>
-        <option value="Grade C">Grade C</option>
-      </select><br>
-      <input id="inspLot" type="text" placeholder="LOT Group (e.g. LOT-RICE-01)">
-      <input id="inspRemarks" type="text" placeholder="Remarks (e.g. Fresh dry stock)">
-      <button onclick="submitInspection()">Verify & Add to Lot</button>
-      <p id="actionMsg"></p>
-    `;
+  const text = await response.text();
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    data = null;
   }
+  if (response.status === 401 && path !== "login") {
+    signOutView(path === "me" ? "" : "Session expired. Please sign in again.");
+    throw Error("Please sign in.");
+  }
+  if (!response.ok || data === null) {
+    const detail =
+      typeof data?.detail === "string"
+        ? data.detail
+        : Array.isArray(data?.detail)
+          ? data.detail.map((x) => x.msg).join(", ")
+          : response.ok
+            ? "Expected JSON. Open AgriBid through FastAPI."
+            : "Check the FastAPI terminal.";
+    throw Error(`/api/${path} (HTTP ${response.status}) — ${detail}`);
+  }
+  return data;
 }
-
-// ==========================================
-// FEATURE 7: Aggregated Lots & Combined Bidding
-// ==========================================
-async function loadLots() {
-  const res = await fetch("/api/lots");
-  loadedLots = await res.json();
-
-  let rows = `
-    <tr>
-      <th>LOT Group</th>
-      <th>Crop</th>
-      <th>Batches</th>
-      <th>Total Qty</th>
-      <th>Grades</th>
-      <th>Highest Unit Bid</th>
-      <th>Current Lot Value</th>
-      <th>Next Min Lot Bid</th>
-    </tr>
-  `;
-  let lotOptions = "";
-
-  if (loadedLots.length === 0) {
-    rows += `<tr><td colspan="8">No aggregated crop lots available yet.</td></tr>`;
-  } else {
-    loadedLots.forEach(l => {
-      rows += `
-        <tr>
-          <td><b>${l.lot_group}</b></td>
-          <td>${l.crop_name}</td>
-          <td>${l.batch_count}</td>
-          <td><b>${l.total_quantity} ${l.unit}</b></td>
-          <td>${l.grades}</td>
-          <td>${l.highest_unit_bid}</td>
-          <td>${l.current_lot_value} BDT</td>
-          <td>${l.min_next_total_bid} – ${l.max_total_bid} BDT</td>
-        </tr>
-      `;
-      lotOptions += `<option value="${l.lot_group}">${l.lot_group} — ${l.crop_name} (${l.total_quantity} ${l.unit})</option>`;
+function signOutView(reason) {
+  revision++;
+  user = null;
+  $("editor").close();
+  $("dashboardBox").hidden = true;
+  $("rolePanel").replaceChildren();
+  $("loginBox").hidden = false;
+  $("password").value = "";
+  message("msg", reason);
+}
+function start(account) {
+  if (!Object.hasOwn(menus, account.role)) return signOutView("No dashboard for this role.");
+  user = account;
+  category = "All";
+  selectedCrop = "";
+  bidTab = "All bids";
+  $("loginBox").hidden = true;
+  $("dashboardBox").hidden = false;
+  $("userInfo").textContent = user.name + " · " + user.role;
+  const menu = menus[user.role];
+  $("menu").replaceChildren();
+  for (const [key, label] of Object.entries(menu)) {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.dataset.page = key;
+    button.onclick = () => show(key);
+    $("menu").append(button);
+  }
+  show(Object.keys(menu)[0]);
+}
+$("loginForm").onsubmit = async (event) => {
+  event.preventDefault();
+  const button = event.submitter;
+  button.disabled = true;
+  try {
+    const result = await api("login", "POST", {
+      email: $("email").value.trim(),
+      password: $("password").value,
     });
+    $("password").value = "";
+    start(result.user);
+  } catch (e) {
+    message("msg", e.message);
+  } finally {
+    button.disabled = false;
   }
-  document.getElementById("lotsTable").innerHTML = rows;
-
-  const lotBidDiv = document.getElementById("lotBidSection");
-  if (currentUser.role === "Buyer" && loadedLots.length > 0) {
-    lotBidDiv.innerHTML = `
-      <h4>Place Combined Lot Bid (Buyer)</h4>
-      <select id="lotSelect" onchange="updateLotBidPreview()">${lotOptions}</select>
-      <input id="lotBidAmount" type="number" step="10" placeholder="Total Combined Bid (BDT)" oninput="updateLotBidPreview()">
-      <button onclick="placeLotBid()">Submit Combined Lot Bid</button>
-      <p id="lotBidPreview" class="hint"></p>
-      <p id="lotBidMsg"></p>
-    `;
-    updateLotBidPreview();
-  } else {
-    lotBidDiv.innerHTML = `<p class="hint">Tip: Krishi Officers and UNO can group or regroup verified batches into shared LOT groups in the Verification Records table below.</p>`;
+};
+$("logout").onclick = async () => {
+  try {
+    await api("logout", "POST");
+    signOutView("");
+  } catch (e) {
+    if (user) message("notice", e.message);
   }
-}
+};
+$("refresh").onclick = () => show(page);
 
-function updateLotBidPreview() {
-  const selectEl = document.getElementById("lotSelect");
-  const previewEl = document.getElementById("lotBidPreview");
-  if (!selectEl || !previewEl) return;
-
-  const lot = loadedLots.find(l => l.lot_group === selectEl.value);
-  if (!lot) return;
-
-  const totalInput = parseFloat(document.getElementById("lotBidAmount").value);
-  const qty = Number(lot.total_quantity);
-  let text = `Allowed Total Lot Bid: ${lot.min_next_total_bid} to ${lot.max_total_bid} BDT (Unit: ${lot.min_next_unit_bid} to ${lot.max_allowed_price}/${lot.unit})`;
-  if (!isNaN(totalInput) && totalInput > 0 && qty > 0) {
-    const unitCalc = (totalInput / qty).toFixed(2);
-    text = `Calculated Unit Price: ${unitCalc} BDT/${lot.unit} | ` + text;
-  }
-  previewEl.innerText = text;
-}
-
-async function placeLotBid() {
-  const lot_group = document.getElementById("lotSelect").value;
-  const total_bid_amount = parseFloat(document.getElementById("lotBidAmount").value);
-  const msgEl = document.getElementById("lotBidMsg");
-
-  if (isNaN(total_bid_amount) || total_bid_amount <= 0) {
-    msgEl.className = "err";
-    msgEl.innerText = "Please enter a valid total combined bid amount.";
-    return;
-  }
-
-  const res = await fetch("/api/lots/bid", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ lot_group, total_bid_amount })
-  });
-  const data = await res.json();
-
-  if (res.ok) {
-    await loadCropsAndActions();
-    await loadLots();
-    await loadBidsMonitor();
-    await loadPriceComparison();
-    await loadMarketReport();
-    const updatedMsg = document.getElementById("lotBidMsg");
-    if (updatedMsg) {
-      updatedMsg.className = data.is_flagged ? "err" : "ok";
-      updatedMsg.innerText = data.message;
+// Each card loads independently. Ignore responses from previous pages.
+function card(title, render) {
+  const section = document.createElement("section");
+  section.innerHTML = `<h2>${title}</h2><div><p>Loading…</p></div>`;
+  $("rolePanel").append(section);
+  const box = section.lastElementChild;
+  const version = revision;
+  async function load() {
+    box.innerHTML = "<p>Loading…</p>";
+    try {
+      await render(box, () => version === revision);
+    } catch (e) {
+      if (version !== revision) return;
+      box.innerHTML = `<p class="error">${escapeHTML(e.message)}</p><button>Retry</button>`;
+      box.querySelector("button").onclick = load;
     }
-  } else {
-    msgEl.className = "err";
-    msgEl.innerText = typeof data.detail === "string" ? data.detail : "Combined lot bid failed.";
   }
+  load();
 }
-
-async function reassignLot(inspectionId, currentLot) {
-  const newLot = prompt("Enter LOT Group name to aggregate this batch into:", currentLot === "-" ? "LOT-RICE-01" : currentLot);
-  if (newLot === null || !newLot.trim()) return;
-
-  const res = await fetch(`/api/inspections/${inspectionId}/lot`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ lot_group: newLot.trim() })
-  });
-  const data = await res.json();
-  const msgEl = document.getElementById("lotAssignMsg");
-
-  if (res.ok) {
-    msgEl.className = "ok";
-    msgEl.innerText = data.message;
-    await loadLots();
-    await loadInspections();
-    await loadMarketReport();
-  } else {
-    msgEl.className = "err";
-    msgEl.innerText = typeof data.detail === "string" ? data.detail : "Failed to update LOT group.";
+function show(key, note = "", kind = "success") {
+  if (!user || !Object.hasOwn(menus[user.role], key)) return;
+  revision++;
+  page = key;
+  $("title").textContent = menus[user.role][key];
+  $("rolePanel").replaceChildren();
+  message("notice", note, kind);
+  for (const btn of $("menu").children) {
+    if (btn.dataset.page === key) btn.setAttribute("aria-current", "page");
+    else btn.removeAttribute("aria-current");
   }
+  if (key === "crops") card("Crop Listings & Bidding Rules", crops);
+  if (key === "lots") card("Crop Lots & Combined Bidding", lots);
+  if (key === "verify" && !uno()) card("Verify Crop & Assign Lot", verification);
+  if (key === "verify" || (key === "lots" && !buyer()))
+    card("Product Verification Records", inspections);
+  if (key === "bids") card("Bid History & Review", bids);
+  if (key === "prices") card("Historical Price Comparison", prices);
+  if (key === "reports") card("Market Reports", reports);
+}
+function table(headers, rows, empty = "No records yet.") {
+  const head = headers.map((h) => `<th scope="col">${h}</th>`).join("");
+  const body = rows
+    .map((row) => "<tr>" + row.map((cell) => `<td>${cell}</td>`).join("") + "</tr>")
+    .join("");
+  return `<div class="scroll" tabindex="0"><table><thead><tr>${head}</tr></thead>
+    <tbody>${body || `<tr><td class="empty" colspan="${headers.length}">${empty}</td></tr>`}</tbody></table></div>`;
+}
+const tag = (label, kind = "") => `<span class="tag ${kind}">${label}</span>`;
+const action = (i, label) => `<button data-row="${i}">${label}</button>`;
+function bindRows(box, rows, handler) {
+  box
+    .querySelectorAll("[data-row]")
+    .forEach((btn) => (btn.onclick = () => handler(rows[btn.dataset.row])));
+}
+function numberField(name, label, min = 0.01, max = "", value = "", step = 0.01) {
+  return `<label>${label}<input required type="number" name="${name}" min="${min}" max="${max}" step="${step}" value="${value}"></label>`;
+}
+function edit(title, fields, label, submit) {
+  const form = $("editForm");
+  form.oninput = null;
+  $("editTitle").textContent = title;
+  message("editMsg", "");
+  form.innerHTML =
+    fields +
+    `<div class="bar"><button>${label}</button><button type="button" class="light">Cancel</button></div>`;
+  const cancel = form.querySelector("[type=button]");
+  cancel.onclick = () => $("editor").close();
+  $("editor").oncancel = (e) => {
+    if (cancel.disabled) e.preventDefault();
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = cancel.disabled = true;
+    try {
+      const result = await submit(Object.fromEntries(new FormData(form)));
+      $("editor").close();
+      show(page, result.message || "Saved.", result.is_flagged ? "warn" : "success");
+    } catch (err) {
+      message("editMsg", err.message);
+    } finally {
+      button.disabled = cancel.disabled = false;
+    }
+  };
+  $("editor").showModal();
+  return form;
 }
 
-async function loadBidsMonitor() {
-  const flaggedOnly = document.getElementById("flaggedOnlyCheck").checked;
-  const res = await fetch(`/api/bids?flagged_only=${flaggedOnly}`);
-  const bids = await res.json();
-
-  const flaggedCount = bids.filter(b => b.is_flagged).length;
-  document.getElementById("flagSummary").innerHTML = flaggedCount > 0
-    ? `<b class="err">Flagged Bids: ${flaggedCount}</b>`
-    : `<span class="ok">No flagged bids</span>`;
-
-  const isUNO = currentUser.role === "UNO";
-  let rows = `
-    <tr>
-      <th>ID</th>
-      <th>Time</th>
-      <th>Crop</th>
-      <th>Buyer</th>
-      <th>Amount</th>
-      <th>Status</th>
-      <th>Flag Reason</th>
-      ${isUNO ? "<th>UNO Action</th>" : ""}
-    </tr>
-  `;
-
-  if (bids.length === 0) {
-    rows += `<tr><td colspan="${isUNO ? 8 : 7}">No bids to display.</td></tr>`;
-  } else {
-    bids.forEach(b => {
-      const statusCell = b.is_flagged
-        ? `<b class="err">FLAGGED</b>`
-        : `<span class="ok">Normal</span>`;
-      const actionCell = isUNO
-        ? `<td>${
-            b.is_flagged
-              ? `<button onclick="toggleBidFlag(${b.bid_id}, false)">Clear Flag</button>`
-              : `<button onclick="toggleBidFlag(${b.bid_id}, true)">Flag</button>`
-          }</td>`
-        : "";
-
-      rows += `
-        <tr>
-          <td>#${b.bid_id}</td>
-          <td>${b.bid_time}</td>
-          <td>${b.crop_name}</td>
-          <td>${b.buyer_name}</td>
-          <td><b>${b.bid_amount}</b></td>
-          <td>${statusCell}</td>
-          <td>${b.flag_reason}</td>
-          ${actionCell}
-        </tr>
-      `;
-    });
-  }
-
-  document.getElementById("bidsMonitorTable").innerHTML = rows;
+// Crop rules and bidding. The server checks the final bid again.
+function status(item, minimum, maximum) {
+  if (yes(item.is_expired)) return tag("Closed");
+  if (+minimum > +maximum) return tag("Bid limit reached", "warn");
+  return tag("In progress", "good");
 }
-
-async function toggleBidFlag(bidId, shouldFlag) {
-  let reason = "";
-  if (shouldFlag) {
-    const input = prompt("Enter reason for flagging this bid:", "Suspected price manipulation");
-    if (input === null) return;
-    reason = input;
-  }
-
-  const res = await fetch(`/api/bids/${bidId}/flag`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ is_flagged: shouldFlag, flag_reason: reason })
-  });
-  const data = await res.json();
-  const msgEl = document.getElementById("flagMsg");
-
-  if (res.ok) {
-    msgEl.className = "ok";
-    msgEl.innerText = data.message;
-    await loadBidsMonitor();
-    await loadMarketReport();
-  } else {
-    msgEl.className = "err";
-    msgEl.innerText = typeof data.detail === "string" ? data.detail : "Action failed.";
-  }
+function nextBid(c) {
+  return +c.highest_bid > 0
+    ? Math.max(+c.min_allowed_price, +money(+c.highest_bid + +c.min_bid_increment))
+    : +c.min_allowed_price;
 }
-
-async function loadInspections() {
-  const res = await fetch("/api/inspections");
-  const list = await res.json();
-  const canEditLot = currentUser.role === "Krishi Officer" || currentUser.role === "UNO";
-
-  let rows = `
-    <tr>
-      <th>Date</th>
-      <th>Crop</th>
-      <th>Officer</th>
-      <th>Quantity</th>
-      <th>Grade</th>
-      <th>LOT Group</th>
-      <th>Remarks</th>
-      ${canEditLot ? "<th>Aggregate</th>" : ""}
-    </tr>
-  `;
-
-  list.forEach(item => {
-    const safeLot = item.lot_group.replace(/'/g, "");
-    const lotAction = canEditLot
-      ? `<td><button onclick="reassignLot(${item.inspection_id}, '${safeLot}')">Set LOT</button></td>`
-      : "";
-
-    rows += `
-      <tr>
-        <td>${item.inspection_date}</td>
-        <td>${item.crop_name}</td>
-        <td>${item.officer_name}</td>
-        <td>${item.verified_quantity} ${item.unit}</td>
-        <td>${item.verified_grade}</td>
-        <td><b>${item.lot_group}</b></td>
-        <td>${item.remarks}</td>
-        ${lotAction}
-      </tr>
-    `;
-  });
-
-  document.getElementById("inspectionsTable").innerHTML = rows;
-}
-
-async function loadPriceComparison() {
-  const res = await fetch("/api/price-comparison");
-  const items = await res.json();
-
-  let rows = `
-    <tr>
-      <th>Crop</th>
-      <th>Current Ref Price</th>
-      <th>Hist. Avg Bid</th>
-      <th>Hist. Min – Max</th>
-      <th>Total Bids</th>
-      <th>Avg vs Ref</th>
-    </tr>
-  `;
-  let selectOptions = "";
-
-  items.forEach(c => {
-    const hasBids = Number(c.total_bids) > 0;
-    const diffNum = Number(c.avg_vs_ref_pct);
-    const diffText = hasBids
-      ? `<span class="${diffNum >= 0 ? "ok" : "err"}">${diffNum > 0 ? "+" : ""}${diffNum}%</span>`
-      : "No bids yet";
-
-    rows += `
-      <tr>
-        <td>${c.crop_name} (${c.unit})</td>
-        <td>${c.current_ref_price}</td>
-        <td>${hasBids ? c.avg_bid_price : "-"}</td>
-        <td>${hasBids ? `${c.min_bid_price} – ${c.max_bid_price}` : "-"}</td>
-        <td>${c.total_bids}</td>
-        <td>${diffText}</td>
-      </tr>
-    `;
-    selectOptions += `<option value="${c.crop_id}">${c.crop_name}</option>`;
-  });
-
-  document.getElementById("priceCompTable").innerHTML = rows;
-  const selectEl = document.getElementById("historyCropSelect");
-  const prevVal = selectEl.value;
-  selectEl.innerHTML = selectOptions;
-  if (prevVal) selectEl.value = prevVal;
-
-  await loadCropTimeline();
-}
-
-async function loadCropTimeline() {
-  const cropId = document.getElementById("historyCropSelect").value;
-  if (!cropId) return;
-
-  const res = await fetch(`/api/price-history/${cropId}`);
-  const data = await res.json();
-
-  let bidRows = `
-    <tr>
-      <th>Date</th>
-      <th>Bids Count</th>
-      <th>Min Bid</th>
-      <th>Avg Bid</th>
-      <th>Max Bid</th>
-    </tr>
-  `;
-  if (data.daily_bids.length === 0) {
-    bidRows += `<tr><td colspan="5">No bids recorded for this crop yet.</td></tr>`;
-  } else {
-    data.daily_bids.forEach(d => {
-      bidRows += `
-        <tr>
-          <td>${d.bid_date}</td>
-          <td>${d.bid_count}</td>
-          <td>${d.min_bid}</td>
-          <td><b>${d.avg_bid}</b></td>
-          <td>${d.max_bid}</td>
-        </tr>
-      `;
-    });
-  }
-  document.getElementById("dailyBidsTable").innerHTML = bidRows;
-
-  let ruleRows = `
-    <tr>
-      <th>Effective Date</th>
-      <th>Ref Price</th>
-      <th>Allowed % Range</th>
-      <th>Set By (UNO)</th>
-      <th>Status</th>
-    </tr>
-  `;
-  data.rule_history.forEach(r => {
-    ruleRows += `
-      <tr>
-        <td>${r.effective_date}</td>
-        <td><b>${r.reference_price}</b></td>
-        <td>${r.min_price_percent}% – ${r.max_price_percent}%</td>
-        <td>${r.uno_name}</td>
-        <td>${r.is_active ? '<span class="ok">Active</span>' : "Historical"}</td>
-      </tr>
-    `;
-  });
-  document.getElementById("ruleHistoryTable").innerHTML = ruleRows;
-}
-
-// ==========================================
-// FEATURE 8: Supply, Demand & Price Reports
-// ==========================================
-async function loadMarketReport() {
-  const filterEl = document.getElementById("reportCategoryFilter");
-  const selectedCat = filterEl ? filterEl.value : "All";
-  const query = selectedCat && selectedCat !== "All" ? `?category=${encodeURIComponent(selectedCat)}` : "";
-
-  const res = await fetch(`/api/reports/market${query}`);
-  const data = await res.json();
-  lastMarketReport = data;
-
-  // Populate category filter options while preserving selection
-  if (filterEl) {
-    let opts = `<option value="All">All Categories</option>`;
-    data.categories.forEach(cat => {
-      opts += `<option value="${cat}">${cat}</option>`;
-    });
-    filterEl.innerHTML = opts;
-    filterEl.value = selectedCat || "All";
-  }
-
-  // 1. Overall Market Summary Table
-  const s = data.summary;
-  document.getElementById("marketSummaryTable").innerHTML = `
-    <tr>
-      <th>Crops Listed</th>
-      <th>Verified Supply</th>
-      <th>Total Bids</th>
-      <th>Flagged Bids</th>
-      <th>Est. Market Value</th>
-      <th>Paid / Pending Payments</th>
-    </tr>
-    <tr>
-      <td><b>${s.total_crops}</b></td>
-      <td><b>${s.total_supply} kg</b></td>
-      <td><b>${s.total_bids}</b></td>
-      <td class="${s.flagged_bids > 0 ? "err" : "ok"}"><b>${s.flagged_bids}</b></td>
-      <td><b>${s.estimated_market_value} BDT</b></td>
-      <td><span class="ok">${s.paid_payments}</span> / ${s.pending_payments} BDT</td>
-    </tr>
-  `;
-
-  // 2. Crop-Level Supply, Demand & Price Table
-  let cropRows = `
-    <tr>
-      <th>Crop</th>
-      <th>Category</th>
-      <th>Supply (Batches / Lots)</th>
-      <th>Demand (Bids / Buyers)</th>
-      <th>Demand Level</th>
-      <th>Ref / Avg / Max Price</th>
-      <th>Spread</th>
-      <th>Est. Value (BDT)</th>
-    </tr>
-  `;
-  data.crop_report.forEach(r => {
-    const demandClass = r.demand_level === "High" ? "ok" : (r.demand_level === "No Demand" ? "err" : "");
-    cropRows += `
-      <tr>
-        <td><b>${r.crop_name}</b></td>
-        <td>${r.category}</td>
-        <td>${r.total_supply} ${r.unit} (${r.verified_batches} / ${r.active_lots})</td>
-        <td>${r.total_bids} bids (${r.unique_buyers} buyers)</td>
-        <td class="${demandClass}"><b>${r.demand_level}</b></td>
-        <td>${r.reference_price} / ${r.avg_bid_price} / <b>${r.max_bid_price}</b></td>
-        <td>${r.price_spread}</td>
-        <td><b>${r.estimated_value}</b></td>
-      </tr>
-    `;
-  });
-  document.getElementById("cropReportTable").innerHTML = cropRows;
-
-  // 3. Category Breakdown Table
-  let catRows = `
-    <tr>
-      <th>Category</th>
-      <th>Crops</th>
-      <th>Total Verified Supply</th>
-      <th>Total Bids</th>
-      <th>Avg Bid Price</th>
-      <th>Est. Category Value (BDT)</th>
-    </tr>
-  `;
-  data.category_summary.forEach(cat => {
-    catRows += `
-      <tr>
-        <td><b>${cat.category}</b></td>
-        <td>${cat.crop_count}</td>
-        <td>${cat.total_supply} kg</td>
-        <td>${cat.total_bids}</td>
-        <td>${cat.avg_bid_price}</td>
-        <td><b>${cat.estimated_value}</b></td>
-      </tr>
-    `;
-  });
-  document.getElementById("categorySummaryTable").innerHTML = catRows;
-}
-
-function downloadReportCSV() {
-  if (!lastMarketReport || !lastMarketReport.crop_report.length) return;
-
-  const headers = [
-    "Crop", "Category", "Unit", "Verified_Batches", "Total_Supply", "Active_Lots",
-    "Total_Bids", "Unique_Buyers", "Demand_Level", "Ref_Price", "Avg_Bid",
-    "Min_Bid", "Max_Bid", "Price_Spread", "Estimated_Value_BDT"
+async function crops(box, live) {
+  let rows = await api("crops-with-rules");
+  if (!live()) return;
+  if (buyer()) rows = rows.filter((c) => +c.verified_quantity > 0);
+  const headings = [
+    "Crop",
+    "Verified quantity",
+    "Grade",
+    "Reference",
+    "Range",
+    "Min. raise",
+    "Highest",
+    "Deadline",
+    "Status",
   ];
-  const lines = [headers.join(",")];
-
-  lastMarketReport.crop_report.forEach(r => {
-    const row = [
-      `"${r.crop_name}"`, `"${r.category}"`, r.unit, r.verified_batches, r.total_supply,
-      r.active_lots, r.total_bids, r.unique_buyers, r.demand_level, r.reference_price,
-      r.avg_bid_price, r.min_bid_price, r.max_bid_price, r.price_spread, r.estimated_value
-    ];
-    lines.push(row.join(","));
+  if (buyer() || uno()) headings.push("Action");
+  box.innerHTML =
+    "<p>Prices in BDT per unit. Deadlines use server time.</p>" +
+    table(
+      headings,
+      rows.map((c, i) => {
+        const verified = +c.verified_quantity > 0;
+        const row = [
+          escapeHTML(c.crop_name),
+          verified ? escapeHTML(c.verified_quantity + " " + c.unit) : "Unverified",
+          escapeHTML(c.verified_grade),
+          money(c.reference_price),
+          money(c.min_allowed_price) + " – " + money(c.max_allowed_price),
+          money(c.min_bid_increment),
+          money(c.highest_bid),
+          escapeHTML(c.deadline),
+          verified ? status(c, nextBid(c), c.max_allowed_price) : tag("Locked", "warn"),
+        ];
+        if (uno()) row.push(action(i, "Edit rule"));
+        if (buyer())
+          row.push(!yes(c.is_expired) && nextBid(c) <= +c.max_allowed_price ? action(i, "Bid") : "—");
+        return row;
+      }),
+      "No eligible crops with active rules.",
+    );
+  bindRows(box, rows, (c) => {
+    if (buyer()) {
+      edit(
+        "Place a per-unit bid",
+        `<p>${escapeHTML(c.crop_name)} · ${money(nextBid(c))} – ${money(c.max_allowed_price)} BDT per ${escapeHTML(c.unit)}</p>` +
+          numberField("bid_amount", "Unit bid (BDT)", nextBid(c), c.max_allowed_price),
+        "Submit bid",
+        (f) => api("bids", "POST", { crop_id: c.crop_id, bid_amount: +f.bid_amount }),
+      );
+    } else if (uno()) {
+      edit(
+        "Manage bidding rules",
+        `<p>${escapeHTML(c.crop_name)}</p>` +
+          numberField("reference_price", "Reference price", 0.01, "", c.reference_price) +
+          numberField("min_price_percent", "Minimum (%)", 0, 999.99, c.min_price_percent) +
+          numberField("max_price_percent", "Maximum (%)", 0.01, 999.99, c.max_price_percent) +
+          numberField("min_bid_increment", "Minimum increment", 0.01, "", c.min_bid_increment) +
+          numberField("max_bidding_duration", "Duration (hours)", 1, "", c.max_bidding_duration, 1),
+        "Save rule",
+        (f) => {
+          for (const key in f) f[key] = Number(f[key]);
+          if (f.min_price_percent >= f.max_price_percent)
+            throw Error("Minimum must be less than maximum.");
+          return api("rules", "POST", { crop_id: c.crop_id, ...f });
+        },
+      );
+    }
   });
-
-  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = "agribid_market_report.csv";
-  a.click();
-  URL.revokeObjectURL(url);
 }
 
-async function placeBid() {
-  const crop_id = parseInt(document.getElementById("bidCropId").value);
-  const bid_amount = parseFloat(document.getElementById("bidAmount").value);
-  const msgEl = document.getElementById("actionMsg");
-
-  if (isNaN(bid_amount)) {
-    msgEl.className = "err";
-    msgEl.innerText = "Please enter a valid bid amount.";
-    return;
-  }
-
-  const res = await fetch("/api/bids", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ crop_id, bid_amount })
+// Combined bids are submitted as totals. The current API stores the unit price by crop.
+async function lots(box, live) {
+  const rows = await api("lots");
+  if (!live()) return;
+  const heads = [
+    "Lot",
+    "Crop",
+    "Batches",
+    "Quantity",
+    "Grades",
+    "Top unit bid",
+    "Value (BDT)",
+    "Total bid range",
+    "Status",
+  ];
+  if (buyer()) heads.push("Action");
+  box.innerHTML =
+    "<p>Highest unit bids and deadlines are shared across lots of the same crop. Closed means the bidding window has ended.</p>" +
+    table(
+      heads,
+      rows.map((l, i) => {
+        const open = !yes(l.is_expired) && +l.min_next_total_bid <= +l.max_total_bid;
+        const mixed = String(l.grades).includes(",");
+        const row = [
+          escapeHTML(l.lot_group),
+          escapeHTML(l.crop_name),
+          Number(l.batch_count),
+          escapeHTML(l.total_quantity + " " + l.unit),
+          escapeHTML(l.grades),
+          money(l.highest_unit_bid),
+          money(l.current_lot_value),
+          open ? money(l.min_next_total_bid) + " – " + money(l.max_total_bid) : "—",
+          mixed ? tag("Check grades", "warn") : status(l, l.min_next_total_bid, l.max_total_bid),
+        ];
+        if (buyer()) row.push(open && !mixed ? action(i, "Bid on lot") : "—");
+        return row;
+      }),
+      "No lots with active rules.",
+    );
+  bindRows(box, rows, (l) => {
+    const form = edit(
+      "Place a combined lot bid",
+      `<p>${escapeHTML(l.lot_group)} · ${escapeHTML(l.total_quantity + " " + l.unit)}<br>Allowed total: ${money(l.min_next_total_bid)} – ${money(l.max_total_bid)} BDT</p>` +
+        numberField("total", "Total bid (BDT)", l.min_next_total_bid, l.max_total_bid) +
+        "<output></output>",
+      "Submit bid",
+      (f) => api("lots/bid", "POST", { lot_group: l.lot_group, total_bid_amount: +f.total }),
+    );
+    form.oninput = () => {
+      const out = form.querySelector("output");
+      if (out)
+        out.textContent = money(form.elements.total.value / l.total_quantity) + " BDT per " + l.unit;
+    };
   });
-  const data = await res.json();
-
-  if (res.ok) {
-    await loadCropsAndActions();
-    await loadLots();
-    await loadBidsMonitor();
-    await loadPriceComparison();
-    await loadMarketReport();
-    const updatedMsg = document.getElementById("actionMsg");
-    updatedMsg.className = data.is_flagged ? "err" : "ok";
-    updatedMsg.innerText = data.message;
-  } else {
-    msgEl.className = "err";
-    msgEl.innerText = typeof data.detail === "string" ? data.detail : "Invalid input.";
-  }
 }
 
-async function saveRule() {
-  const msgEl = document.getElementById("actionMsg");
-  const payload = {
-    crop_id: parseInt(document.getElementById("ruleCropId").value),
-    reference_price: parseFloat(document.getElementById("refPrice").value),
-    min_price_percent: parseFloat(document.getElementById("minPct").value),
-    max_price_percent: parseFloat(document.getElementById("maxPct").value),
-    min_bid_increment: parseFloat(document.getElementById("minInc").value),
-    max_bidding_duration: parseInt(document.getElementById("maxDur").value)
+// Lot names are stored in inspection rows. A new name creates a group on save.
+function lotFields(records, current = "") {
+  const names = [...new Set(records.map((r) => r.lot_group).filter((n) => n && n !== "-"))];
+  return `<label>Lot name<input name="lot" list="lotNames" maxlength="50" value="${escapeHTML(current)}" autocomplete="off"></label>
+    <datalist id="lotNames">${names.map((n) => `<option value="${escapeHTML(n)}"></option>`).join("")}</datalist>
+    <p>Select an existing name to join that lot. A new name creates a lot when saved. All batches must have the same crop and grade.</p>
+    <output id="lotHint"></output>`;
+}
+function lotCheck(records, name, crop, grade, skip) {
+  const value = name.trim();
+  if (!value || value === "-" || value.length > 50)
+    throw Error("Enter a lot name of 1–50 characters. A dash means unassigned.");
+  const matches = records.filter((r) => r.inspection_id !== skip && norm(r.lot_group) === norm(value));
+  if (matches.some((r) => norm(r.crop_name) !== norm(crop) || norm(r.verified_grade) !== norm(grade)))
+    throw Error("This lot contains another crop or grade. Choose a different name.");
+  return matches[0]?.lot_group || value;
+}
+function lotPreview(form, records) {
+  form.oninput = () => {
+    const name = norm(form.elements.lot.value);
+    $("lotHint").textContent = !name
+      ? ""
+      : records.some((r) => norm(r.lot_group) === name)
+        ? "Existing lot"
+        : "New lot";
   };
-
-  if (Object.values(payload).some(v => isNaN(v))) {
-    msgEl.className = "err";
-    msgEl.innerText = "Please fill in all rule fields with valid numbers.";
-    return;
-  }
-
-  const res = await fetch("/api/rules", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-
-  if (res.ok) {
-    await loadCropsAndActions();
-    await loadLots();
-    await loadPriceComparison();
-    await loadMarketReport();
-    const updatedMsg = document.getElementById("actionMsg");
-    updatedMsg.className = "ok";
-    updatedMsg.innerText = data.message;
-  } else {
-    msgEl.className = "err";
-    msgEl.innerText = typeof data.detail === "string" ? data.detail : "Failed to save rule.";
-  }
+  form.oninput();
 }
-
-async function submitInspection() {
-  const msgEl = document.getElementById("actionMsg");
-  const payload = {
-    crop_id: parseInt(document.getElementById("inspCropId").value),
-    verified_quantity: parseFloat(document.getElementById("inspQty").value),
-    verified_grade: document.getElementById("inspGrade").value,
-    lot_group: document.getElementById("inspLot").value,
-    remarks: document.getElementById("inspRemarks").value
+async function inspections(box, live) {
+  const records = await api("inspections");
+  if (!live()) return;
+  box.innerHTML =
+    "<p>Use Set lot to move a batch or create a group. The records and lot totals refresh after saving.</p>" +
+    table(
+      ["Batch", "Date", "Crop", "Officer", "Quantity", "Grade", "Lot", "Remarks", "Action"],
+      records.map((r, i) => [
+        "#" + Number(r.inspection_id),
+        escapeHTML(r.inspection_date),
+        escapeHTML(r.crop_name),
+        escapeHTML(r.officer_name),
+        escapeHTML(r.verified_quantity + " " + r.unit),
+        escapeHTML(r.verified_grade),
+        escapeHTML(r.lot_group),
+        escapeHTML(r.remarks),
+        action(i, "Set lot"),
+      ]),
+    );
+  bindRows(box, records, (r) => {
+    const old = r.lot_group === "-" ? "" : r.lot_group;
+    const form = edit(
+      "Assign batch #" + r.inspection_id,
+      `<p>${escapeHTML(r.crop_name)} · ${escapeHTML(r.verified_grade)} · ${escapeHTML(r.verified_quantity + " " + r.unit)}</p>` +
+        lotFields(records, old),
+      "Save assignment",
+      async (f) => {
+        if (norm(f.lot) === norm(old)) throw Error("Choose a different lot name.");
+        const fresh = await api("inspections");
+        const name = lotCheck(fresh, f.lot, r.crop_name, r.verified_grade, r.inspection_id);
+        const result = await api("inspections/" + r.inspection_id + "/lot", "PATCH", {
+          lot_group: name,
+        });
+        page = "lots";
+        return result;
+      },
+    );
+    lotPreview(form, records);
+  });
+}
+async function verification(box, live) {
+  const rows = await api("crops-with-rules");
+  if (!live()) return;
+  box.innerHTML = `<p>Record a verified batch. Lot assignment is optional.</p>
+    <button ${rows.length ? "" : "disabled"}>Verify crop</button>`;
+  box.querySelector("button").onclick = async () => {
+    try {
+      const records = await api("inspections");
+      if (!live()) return;
+      const form = edit(
+        "Verify crop",
+        `<label>Crop<select name="crop">${rows.map((r, i) => `<option value="${i}">${escapeHTML(r.crop_name + " (" + r.unit + ")")}</option>`).join("")}</select></label>` +
+          numberField("qty", "Verified quantity") +
+          `<label>Grade<select name="grade"><option>Grade A</option><option>Grade B</option><option>Grade C</option></select></label>` +
+          lotFields(records) +
+          `<label>Remarks<input name="remarks" maxlength="255"></label>`,
+        "Save verification",
+        async (f) => {
+          const crop = rows[f.crop];
+          const lot = f.lot.trim()
+            ? lotCheck(await api("inspections"), f.lot, crop.crop_name, f.grade)
+            : "";
+          return api("inspections", "POST", {
+            crop_id: crop.crop_id,
+            verified_quantity: +f.qty,
+            verified_grade: f.grade,
+            lot_group: lot,
+            remarks: f.remarks.trim(),
+          });
+        },
+      );
+      lotPreview(form, records);
+    } catch (e) {
+      if (live()) message("notice", e.message);
+    }
   };
-
-  if (isNaN(payload.verified_quantity) || payload.verified_quantity <= 0) {
-    msgEl.className = "err";
-    msgEl.innerText = "Please enter a valid positive quantity.";
-    return;
-  }
-
-  const res = await fetch("/api/inspections", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
-  const data = await res.json();
-
-  if (res.ok) {
-    await loadCropsAndActions();
-    await loadLots();
-    await loadInspections();
-    await loadMarketReport();
-    const updatedMsg = document.getElementById("actionMsg");
-    updatedMsg.className = "ok";
-    updatedMsg.innerText = data.message;
-  } else {
-    msgEl.className = "err";
-    msgEl.innerText = typeof data.detail === "string" ? data.detail : "Verification failed.";
-  }
 }
 
-checkSession();
+// The bids endpoint has no auction outcomes. Never infer a sale from a flag or deadline.
+async function bids(box, live) {
+  const all = await api("bids");
+  if (!live()) return;
+  const tabs = ["All bids", "Suspicious", "Completed"];
+  box.innerHTML = `<div class="tabs">${tabs.map((t) => `<button aria-pressed="${t === bidTab}">${t}</button>`).join("")}</div>`;
+  if (bidTab === "Completed") {
+    box.innerHTML +=
+      "<p>Completed sales are unavailable. The current API does not return confirmed winners or completed bids.</p>";
+  } else {
+    const rows = all.filter((b) => bidTab === "All bids" || yes(b.is_flagged));
+    const heads = ["Bid", "Time", "Crop", "Buyer", "Unit price (BDT)", "Review", "Reason"];
+    if (uno()) heads.push("Action");
+    box.innerHTML += table(
+      heads,
+      rows.map((b, i) => {
+        const flagged = yes(b.is_flagged);
+        const row = [
+          "#" + Number(b.bid_id),
+          escapeHTML(b.bid_time),
+          escapeHTML(b.crop_name),
+          escapeHTML(b.buyer_name),
+          money(b.bid_amount),
+          flagged ? tag("Flagged", "warn") : tag("Normal", "good"),
+          escapeHTML(b.flag_reason),
+        ];
+        if (uno()) row.push(action(i, flagged ? "Clear flag" : "Flag"));
+        return row;
+      }),
+      "No matching bids.",
+    );
+    bindRows(box, rows, (b) => {
+      const flag = !yes(b.is_flagged);
+      edit(
+        "Review bid #" + b.bid_id,
+        flag
+          ? '<label>Reason<input name="reason" required maxlength="255"></label>'
+          : "<p>Remove the suspicious flag from this bid?</p>",
+        flag ? "Flag bid" : "Clear flag",
+        (f) => {
+          if (flag && !f.reason.trim()) throw Error("Enter a reason.");
+          return api("bids/" + b.bid_id + "/flag", "PATCH", {
+            is_flagged: flag,
+            flag_reason: f.reason?.trim() || "",
+          });
+        },
+      );
+    });
+  }
+  box.querySelectorAll(".tabs button").forEach(
+    (btn) =>
+      (btn.onclick = () => {
+        bidTab = btn.textContent;
+        show("bids");
+      }),
+  );
+}
+
+async function prices(box, live) {
+  const rows = await api("price-comparison");
+  if (!live()) return;
+  box.innerHTML =
+    "<p>Historical averages use submitted bids in BDT per unit.</p>" +
+    table(
+      ["Crop", "Unit", "Reference", "Average bid", "Min – max", "Bids", "Average vs reference"],
+      rows.map((r) => [
+        escapeHTML(r.crop_name),
+        escapeHTML(r.unit),
+        money(r.current_ref_price),
+        +r.total_bids ? money(r.avg_bid_price) : "—",
+        +r.total_bids ? money(r.min_bid_price) + " – " + money(r.max_bid_price) : "—",
+        Number(r.total_bids),
+        +r.total_bids ? Number(r.avg_vs_ref_pct) + "%" : "—",
+      ]),
+    );
+  if (!rows.length) return;
+  box.insertAdjacentHTML(
+    "beforeend",
+    `<label>Price timeline<select id="timeline">${rows
+      .map((r) => `<option value="${Number(r.crop_id)}">${escapeHTML(r.crop_name)}</option>`)
+      .join("")}</select></label>`,
+  );
+  if (rows.some((r) => String(r.crop_id) === selectedCrop)) $("timeline").value = selectedCrop;
+  selectedCrop = $("timeline").value;
+  $("timeline").onchange = (e) => {
+    selectedCrop = e.target.value;
+    show("prices");
+  };
+  card("Price Timeline", async (area, current) => {
+    const data = await api("price-history/" + selectedCrop);
+    if (!current()) return;
+    area.innerHTML =
+      "<h3>Daily bids</h3>" +
+      table(
+        ["Date", "Bids", "Minimum", "Average", "Maximum"],
+        data.daily_bids.map((d) => [
+          escapeHTML(d.bid_date),
+          Number(d.bid_count),
+          money(d.min_bid),
+          money(d.avg_bid),
+          money(d.max_bid),
+        ]),
+      ) +
+      "<h3>UNO reference prices</h3>" +
+      table(
+        ["Effective date", "Reference", "Allowed range", "UNO", "Status"],
+        data.rule_history.map((r) => [
+          escapeHTML(r.effective_date),
+          money(r.reference_price),
+          Number(r.min_price_percent) + "% – " + Number(r.max_price_percent) + "%",
+          escapeHTML(r.uno_name),
+          yes(r.is_active) ? tag("Active", "good") : "Historical",
+        ]),
+      );
+  });
+}
+async function reports(box, live) {
+  const data = await api("reports/market?category=" + encodeURIComponent(category));
+  if (!live()) return;
+  const s = data.summary;
+  box.innerHTML =
+    `<div class="bar"><label>Crop category<select id="category">${["All", ...data.categories]
+      .map((c) => `<option>${escapeHTML(c)}</option>`)
+      .join(
+        "",
+      )}</select></label><button id="csv" ${data.crop_report.length ? "" : "disabled"}>Download CSV</button></div>` +
+    table(
+      ["Crops", "Supply (kg)", "Bids", "Flagged", "Estimated value (BDT)"],
+      [
+        [
+          Number(s.total_crops),
+          Number(s.total_supply),
+          Number(s.total_bids),
+          Number(s.flagged_bids),
+          money(s.estimated_market_value),
+        ],
+      ],
+    ) +
+    "<h3>Supply, demand & prices</h3>" +
+    table(
+      [
+        "Crop",
+        "Category",
+        "Supply",
+        "Batches / lots",
+        "Bids / buyers",
+        "Demand",
+        "Ref / avg / max",
+        "Spread",
+        "Value (BDT)",
+      ],
+      data.crop_report.map((r) => [
+        escapeHTML(r.crop_name),
+        escapeHTML(r.category),
+        escapeHTML(r.total_supply + " " + r.unit),
+        Number(r.verified_batches) + " / " + Number(r.active_lots),
+        Number(r.total_bids) + " / " + Number(r.unique_buyers),
+        escapeHTML(r.demand_level),
+        [r.reference_price, r.avg_bid_price, r.max_bid_price].map(money).join(" / "),
+        money(r.price_spread),
+        money(r.estimated_value),
+      ]),
+    ) +
+    "<h3>All categories</h3><p>Category totals and payments cover the whole market regardless of the filter.</p>" +
+    table(
+      ["Category", "Crops", "Supply (kg)", "Bids", "Average bid", "Value (BDT)"],
+      data.category_summary.map((c) => [
+        escapeHTML(c.category),
+        Number(c.crop_count),
+        Number(c.total_supply),
+        Number(c.total_bids),
+        money(c.avg_bid_price),
+        money(c.estimated_value),
+      ]),
+    ) +
+    `<p>Paid: ${money(s.paid_payments)} BDT · Pending: ${money(s.pending_payments)} BDT</p>`;
+  $("category").value = category;
+  $("category").onchange = (e) => {
+    category = e.target.value;
+    show("reports");
+  };
+  $("csv").onclick = () => downloadReportCSV(data.crop_report);
+}
+function downloadReportCSV(rows) {
+  const keys = [
+    "crop_name",
+    "category",
+    "unit",
+    "verified_batches",
+    "total_supply",
+    "active_lots",
+    "total_bids",
+    "unique_buyers",
+    "demand_level",
+    "reference_price",
+    "avg_bid_price",
+    "min_bid_price",
+    "max_bid_price",
+    "price_spread",
+    "estimated_value",
+  ];
+  function quote(value) {
+    let text = String(value ?? "");
+    if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+    return '"' + text.replaceAll('"', '""') + '"';
+  }
+  const lines = [keys.join(","), ...rows.map((r) => keys.map((k) => quote(r[k])).join(","))];
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(
+    new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }),
+  );
+  link.download = "agribid_market_report.csv";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+api("me")
+  .then(start)
+  .catch((e) => {
+    if (e.message !== "Please sign in.") message("msg", e.message);
+  });

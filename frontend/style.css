@@ -1,109 +1,287 @@
-/* Page layout & soft background */
-body {
-  font-family: Arial, sans-serif;
-  max-width: 1000px;
-  margin: 24px auto;
-  padding: 0 16px;
-  background-color: #f3f7f4;
-  color: #222;
-}
-
-/* White card look for login box, top bar, and each feature section */
-#loginBox, .topbar, .section {
-  background: #ffffff;
-  border: 1px solid #d5e3d8;
-  border-radius: 8px;
-  padding: 16px;
-  margin-top: 16px;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.05);
-}
-
-#loginBox {
-  max-width: 360px;
-  margin: 60px auto;
-}
-
-.topbar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  border-left: 5px solid #2e7d32;
-  font-weight: bold;
-}
-
-h2, h3 {
-  color: #1b5e20;
-  margin-top: 0;
-}
-
-/* Inputs & dropdowns */
-input, select {
-  padding: 8px 10px;
-  margin: 6px 4px 6px 0;
-  border: 1px solid #b8c9bc;
-  border-radius: 5px;
-}
-
-#loginBox input, #loginBox button {
-  display: block;
-  width: 100%;
+* {
   box-sizing: border-box;
 }
-
-/* Colorful pressable buttons */
-button {
-  background-color: #2e7d32;
-  color: #ffffff;
-  border: none;
-  border-radius: 5px;
-  padding: 8px 14px;
-  margin: 6px 4px 6px 0;
-  font-weight: bold;
-  cursor: pointer;
-  box-shadow: 0 3px 0 #1b5e20;
-  transition: background-color 0.15s, transform 0.05s;
+:root {
+  --ink: #163d32;
+  --green: #166448;
+  --line: #d9e5de;
+  --muted: #526b63;
 }
-
-button:hover {
-  background-color: #388e3c;
+body {
+  margin: 0;
+  background: #f4f7f4;
+  color: var(--ink);
+  font:
+    15px/1.5 "Segoe UI",
+    system-ui,
+    sans-serif;
 }
-
-button:active {
-  transform: translateY(2px);
-  box-shadow: 0 1px 0 #1b5e20;
+.wrap {
+  width: min(1210px, 94%);
+  margin: auto;
 }
-
-/* Colored, readable tables */
-table {
-  width: 100%;
-  border-collapse: collapse;
-  margin: 10px 0;
+header {
+  background: #123f34;
+  color: white;
+}
+.top,
+.heading,
+.brand,
+.bar,
+nav,
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.top {
+  padding: 20px 0;
+}
+.brand {
+  font-size: 23px;
+  font-weight: 750;
+  letter-spacing: -0.6px;
+  margin-right: auto;
+  gap: 9px;
+}
+.brand svg {
+  width: 36px;
+  height: 36px;
+}
+#userInfo {
   font-size: 14px;
 }
-
-th {
-  background-color: #2e7d32;
-  color: #ffffff;
-  padding: 8px;
+nav {
+  gap: 4px;
+}
+button,
+input,
+select {
+  font: inherit;
+  border-radius: 8px;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+}
+button {
+  background: var(--green);
+  color: white;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 14px;
+}
+button:hover {
+  filter: brightness(1.12);
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+:focus-visible {
+  outline: 3px solid #ce9327;
+  outline-offset: 2px;
+}
+.outline {
+  border-color: #ffffff60;
+  color: white;
+  background: transparent;
+  padding: 6px 13px;
+}
+nav button {
+  background: none;
+  color: #d1e3dc;
+  border-radius: 7px 7px 0 0;
+  border-bottom: 3px solid transparent;
+}
+nav button:hover,
+nav [aria-current] {
+  background: #ffffff14;
+  color: white;
+}
+nav [aria-current] {
+  border-bottom-color: #d8ef98;
+}
+.heading {
+  justify-content: space-between;
+  margin: 28px 0 20px;
+}
+h1,
+h2,
+h3 {
+  line-height: 1.25;
+  margin: 0;
+}
+h1 {
+  font-size: clamp(24px, 3vw, 32px);
+  letter-spacing: -0.7px;
+}
+h2 {
+  font-size: 19px;
+  margin-bottom: 16px;
+}
+h3 {
+  font-size: 16px;
+  margin: 20px 0 10px;
+}
+section,
+dialog,
+#loginBox {
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: white;
+  padding: clamp(14px, 2vw, 24px);
+  margin: 0 0 20px;
+  box-shadow: 0 3px 10px #15372c06;
+  color: inherit;
+}
+#loginBox {
+  width: min(420px, 92%);
+  margin: 10vh auto;
+  padding: 30px;
+}
+#loginBox h1 {
+  margin: 28px 0 16px;
+}
+#loginBox form,
+dialog form {
+  display: grid;
+  gap: 14px;
+}
+details,
+p,
+small,
+.empty {
+  color: var(--muted);
+  font-size: 14px;
+}
+summary {
+  cursor: pointer;
+}
+label {
+  display: grid;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 0;
+}
+input,
+select {
+  width: 100%;
+  min-width: 0;
+  border-color: #bbd0c5;
+  background: white;
+  color: var(--ink);
+  font-weight: 400;
+}
+.bar {
+  align-items: flex-end;
+  margin: 12px 0;
+}
+.bar label {
+  flex: 1 1 160px;
+}
+.light,
+.tabs button {
+  background: #e7f1eb;
+  color: var(--green);
+}
+.tabs {
+  gap: 6px;
+  margin-bottom: 16px;
+}
+.tabs [aria-pressed="true"] {
+  background: var(--green);
+  color: white;
+}
+.scroll {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin: 12px 0;
+}
+table {
+  border-collapse: collapse;
+  width: 100%;
   text-align: left;
-  border: 1px solid #256628;
+  font-size: 14px;
 }
-
+td,
+th {
+  padding: 13px 14px;
+  white-space: nowrap;
+}
+th {
+  font-size: 12px;
+  background: #edf4ee;
+  color: #405f54;
+}
 td {
-  border: 1px solid #d5e3d8;
-  padding: 7px 8px;
+  border-top: 1px solid #e6ede8;
 }
-
-tr:nth-child(even) {
-  background-color: #f6faf7;
+td:first-child {
+  font-weight: 600;
 }
-
-tr:hover {
-  background-color: #e8f5e9;
+td button {
+  padding: 6px 11px;
 }
-
-/* Status text & helper classes */
-.hint { font-size: 13px; color: #555; }
-.ok { color: #2e7d32; font-weight: bold; }
-.err, #msg { color: #c62828; font-weight: bold; }
-.hidden { display: none; }
+tr:hover td {
+  background: #f7faf7;
+}
+.tag {
+  display: inline-block;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 30px;
+  background: #edf0f1;
+  color: #455461;
+}
+.good,
+.success {
+  color: #116142;
+  background: #e2f5e9;
+}
+.warn {
+  color: #864308;
+  background: #fff1d7;
+}
+.error {
+  color: #9d2832;
+  background: #fff1ee;
+}
+.error:not(:empty),
+.success:not(:empty),
+.warn:not(.tag):not(:empty) {
+  padding: 12px;
+  border-radius: 8px;
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+dialog {
+  margin: auto;
+  width: min(490px, 94%);
+  box-shadow: 0 20px 80px #103d3040;
+}
+dialog::backdrop {
+  background: #0d2d2680;
+}
+dialog p {
+  margin: 4px 0;
+}
+@media (max-width: 620px) {
+  #userInfo {
+    order: 3;
+    width: 100%;
+  }
+  nav button {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .bar label {
+    flex-basis: 100%;
+  }
+  td,
+  th {
+    padding: 10px;
+  }
+}

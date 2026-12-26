@@ -1,36 +1,64 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>AgriBid</title>
-  <link rel="stylesheet" href="style.css">
-</head>
-<body>
-
-  <div id="loginBox">
-    <h2>AgriBid Login</h2>
-    <p class="hint">
-      Demo accounts (password: <b>123456</b>)<br>
-      Buyer: buyer1@agribid.com<br>
-      UNO: uno@agribid.gov.bd<br>
-      Officer: officer@agribid.gov.bd
-    </p>
-    <input id="email" type="email" placeholder="Email" value="buyer1@agribid.com">
-    <input id="password" type="password" placeholder="Password" value="123456">
-    <button onclick="login()">Login</button>
-    <p id="msg"></p>
-  </div>
-
-  <div id="dashboardBox" class="hidden">
-    <div class="topbar">
-      <span id="userInfo"></span>
-      <button onclick="logout()">Logout</button>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>AgriBid</title>
+    <link rel="stylesheet" href="style.css?v=3" />
+    <script defer src="script.js?v=3"></script>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="leaf" viewBox="0 0 36 36">
+        <rect width="36" height="36" rx="11" fill="#d8ef98" />
+        <path d="M9 25Q6 8 28 8Q29 27 14 26L24 13Z" fill="#174d39" />
+      </symbol>
+    </svg>
+    <main id="loginBox">
+      <div class="brand">
+        <svg><use href="#leaf" /></svg>AgriBid
+      </div>
+      <h1>Sign in</h1>
+      <form id="loginForm">
+        <label>Email<input id="email" type="email" autocomplete="username" required /></label>
+        <label
+          >Password<input id="password" type="password" autocomplete="current-password" required
+        /></label>
+        <button>Sign in</button>
+      </form>
+      <p id="msg" class="error" role="alert"></p>
+      <details>
+        <summary>Demo accounts</summary>
+        <p>
+          Buyer · buyer1@agribid.com<br />Officer · officer@agribid.gov.bd<br />UNO · uno@agribid.gov.bd
+        </p>
+        Password for all three accounts is 123456.
+      </details>
+    </main>
+    <div id="dashboardBox" hidden>
+      <header>
+        <div class="wrap top">
+          <div class="brand">
+            <svg><use href="#leaf" /></svg>AgriBid
+          </div>
+          <div id="userInfo"></div>
+          <button id="logout" class="outline">Log out</button>
+        </div>
+        <nav class="wrap" id="menu" aria-label="Main menu"></nav>
+      </header>
+      <main class="wrap">
+        <div class="heading">
+          <h1 id="title"></h1>
+          <button class="light" id="refresh">Refresh</button>
+        </div>
+        <div id="notice" role="status"></div>
+        <div id="rolePanel"></div>
+      </main>
     </div>
-    <hr>
-    <div id="rolePanel"></div>
-  </div>
-
-  <script src="script.js"></script>
-</body>
+    <dialog id="editor" aria-labelledby="editTitle">
+      <h2 id="editTitle"></h2>
+      <form id="editForm"></form>
+      <p id="editMsg" role="alert" class="error"></p>
+    </dialog>
+  </body>
 </html>

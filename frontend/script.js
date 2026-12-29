@@ -245,7 +245,7 @@ async function crops(box, live) {
     "Range",
     "Min. raise",
     "Highest",
-    "Deadline",
+    "Deadline & Countdown",
     "Status",
   ];
   if (buyer() || uno()) headings.push("Action");
@@ -304,59 +304,359 @@ async function crops(box, live) {
 }
 
 // Combined bids are submitted as totals. The current API stores the unit price by crop.
+// FEATURE 7 - Crop Lot Bidding
+
 async function lots(box, live) {
   const rows = await api("lots");
+
   if (!live()) return;
-  const heads = [
-    "Lot",
-    "Crop",
-    "Batches",
-    "Quantity",
-    "Grades",
-    "Top unit bid",
-    "Value (BDT)",
-    "Total bid range",
-    "Status",
-  ];
-  if (buyer()) heads.push("Action");
+
   box.innerHTML =
-    "<p>Highest unit bids and deadlines are shared across lots of the same crop. Closed means the bidding window has ended.</p>" +
+    "<p>Unsold and recovered lots appear first. Prices are in BDT/kg.</p>" +
+
     table(
-      heads,
-      rows.map((l, i) => {
-        const open = !yes(l.is_expired) && +l.min_next_total_bid <= +l.max_total_bid;
-        const mixed = String(l.grades).includes(",");
-        const row = [
-          escapeHTML(l.lot_group),
-          escapeHTML(l.crop_name),
-          Number(l.batch_count),
-          escapeHTML(l.total_quantity + " " + l.unit),
-          escapeHTML(l.grades),
-          money(l.highest_unit_bid),
-          money(l.current_lot_value),
-          open ? money(l.min_next_total_bid) + " – " + money(l.max_total_bid) : "—",
-          mixed ? tag("Check grades", "warn") : status(l, l.min_next_total_bid, l.max_total_bid),
+      [
+        "Lot / Crop",
+        "Quantity",
+        "Price Range",
+        "Highest Bid",
+        "Total BDT",
+        "Deadline",
+        "Status",
+        "Action"
+      ],
+
+      rows.map((r, i) => {
+        let button = "";
+        let state = escapeHTML(r.status);
+
+        // Buyer can bid on active lots
+        if (buyer() && r.status === "In progress") {
+          button = action(i, "Bid");
+        }
+
+        // UNO can open or reopen auctions
+        if (
+          uno() &&
+          r.uno_id === user.user_id &&
+          (r.status === "Ready" || r.status === "Unsold")
+        ) {
+          button = action(i, r.auction_id ? "Reopen" : "Open");
+        }
+
+        // Show bidding history
+        if (r.auction_id) {
+          button += `
+            <button class="light" data-history="${i}">
+              Last 5 Bids
+            </button>
+          `;
+        }
+
+        // Show recovered lots
+        if (r.recovered && r.status === "In progress") {
+          state += "<br>Recovered Lot";
+        }
+
+        // Show winner
+        if (r.status === "Completed") {
+          state += "<br>Winner: " + escapeHTML(r.leader);
+        }
+
+        return [
+          escapeHTML(r.lot_group) + "<br>" +
+          escapeHTML(r.crop_name) + "<br>" +
+          escapeHTML(r.grade),
+
+          money(r.quantity) + " " + escapeHTML(r.unit),
+
+          r.auction_id
+            ? money(r.min_price) + " – " + money(r.max_price)
+            : "—",
+
+          money(r.highest),
+
+          money(r.total),
+
+          r.end_time
+  ? `<div>
+       ${new Date(r.end_time.replace(" ", "T"))
+         .toLocaleString("en-US", {
+           day: "numeric",
+           month: "short",
+           hour: "numeric",
+           minute: "2-digit",
+           second: "2-digit",
+           hour12: true
+         })}
+       <br>
+       <strong class="lot-timer"
+               data-index="${i}">
+       </strong>
+     </div>`
+  : "—",
+
+          state,
+
+          button || "—"
         ];
-        if (buyer()) row.push(open && !mixed ? action(i, "Bid on lot") : "—");
-        return row;
       }),
-      "No lots with active rules.",
+
+      "No lots available."
+    ) +
+
+    '<div id="lotHistory"></div>';
+      // Live auction countdown
+  const startTime = Date.now();
+
+  function updateCountdown() {
+
+    if (!live()) return;
+
+    const elapsed = Math.floor(
+      (Date.now() - startTime) / 1000
     );
-  bindRows(box, rows, (l) => {
-    const form = edit(
-      "Place a combined lot bid",
-      `<p>${escapeHTML(l.lot_group)} · ${escapeHTML(l.total_quantity + " " + l.unit)}<br>Allowed total: ${money(l.min_next_total_bid)} – ${money(l.max_total_bid)} BDT</p>` +
-        numberField("total", "Total bid (BDT)", l.min_next_total_bid, l.max_total_bid) +
-        "<output></output>",
-      "Submit bid",
-      (f) => api("lots/bid", "POST", { lot_group: l.lot_group, total_bid_amount: +f.total }),
-    );
-    form.oninput = () => {
-      const out = form.querySelector("output");
-      if (out)
-        out.textContent = money(form.elements.total.value / l.total_quantity) + " BDT per " + l.unit;
+
+    let running = false;
+    let expired = false;
+
+    box.querySelectorAll(".lot-timer").forEach((timer) => {
+
+      const r = rows[timer.dataset.index];
+
+      if (r.status === "Completed") {
+        timer.textContent = "Closed";
+        timer.style.color = "green";
+        return;
+      }
+
+      if (r.status === "Unsold") {
+        timer.textContent = "Expired";
+        timer.style.color = "red";
+        return;
+      }
+
+      if (r.status !== "In progress") return;
+
+      if (r.remaining_seconds == null) {
+        timer.textContent = "Time unavailable";
+        return;
+      }
+
+      const remaining = Number(r.remaining_seconds) - elapsed;
+
+      if (remaining <= 0) {
+        timer.textContent = "Expired";
+        timer.style.color = "red";
+        expired = true;
+        return;
+      }
+
+      running = true;
+
+      const hours = Math.floor(remaining / 3600);
+      const minutes = Math.floor((remaining % 3600) / 60);
+      const seconds = remaining % 60;
+
+      const h = String(hours).padStart(2, "0");
+      const m = String(minutes).padStart(2, "0");
+      const s = String(seconds).padStart(2, "0");
+
+      timer.textContent =
+        hours > 0
+          ? `${h}:${m}:${s} remaining`
+          : `${m}:${s} remaining`;
+
+      if (remaining <= 30) {
+        timer.style.color = "#d62828";
+      } else if (remaining <= 60) {
+        timer.style.color = "#e67e22";
+      } else {
+        timer.style.color = "#198754";
+      }
+
+    });
+
+    if (expired) {
+      setTimeout(() => {
+        if (live()) show("lots");
+      }, 1000);
+    } else if (running) {
+      setTimeout(updateCountdown, 1000);
+    }
+  }
+
+  updateCountdown();
+
+  // Handle bid and open buttons
+  bindRows(box, rows, (r) => {
+    if (buyer()) {
+      bidOnLot(r);
+    } else if (uno()) {
+      openLot(r);
+    }
+  });
+
+  // Display latest five bids
+  const historyBox = box.querySelector("#lotHistory");
+
+  box.querySelectorAll("[data-history]").forEach((btn) => {
+    btn.onclick = async () => {
+      const r = rows[btn.dataset.history];
+
+      historyBox.dataset.round = r.auction_id;
+
+      try {
+        const bids = await api(
+          "lots/" + r.auction_id + "/history"
+        );
+
+        if (!live() ||
+            historyBox.dataset.round !== String(r.auction_id)) {
+          return;
+        }
+
+        historyBox.innerHTML =
+          "<h3>Latest 5 Bids - " +
+          escapeHTML(r.lot_group) +
+          "</h3>" +
+
+          table(
+            ["Buyer", "Price per kg"],
+            bids.map((b) => [
+              escapeHTML(b.buyer),
+              money(b.price)
+            ]),
+            "No bids yet."
+          );
+
+        historyBox.scrollIntoView({
+          behavior: "smooth",
+          block: "nearest"
+        });
+
+      } catch (err) {
+        historyBox.textContent = err.message;
+      }
     };
   });
+}
+
+
+// UNO opens a lot auction
+
+function openLot(r) {
+  const form = edit(
+    "Open Auction - " + r.lot_group,
+
+    `<p>
+      Crop: ${escapeHTML(r.crop_name)}<br>
+      Quantity: ${money(r.quantity)} kg
+    </p>` +
+
+    numberField(
+      "base",
+      "Base Price per kg (BDT)",
+      0.03,
+      99999999,
+      r.suggested ?? ""
+    ) +
+
+    numberField(
+      "minutes",
+      "Bidding Duration (Minutes)",
+      1,
+      10080,
+      60,
+      1
+    ) +
+
+    (r.auction_id
+      ? "<p>Reopening unsold lot</p>"
+      : `<label>
+           <input type="checkbox" name="recovered">
+           Previously Unsold Crop
+         </label>`) +
+
+    "<output></output>",
+
+    "Open Auction",
+
+    (f) => api("lots/open", "POST", {
+      lot_group: r.lot_group,
+      base: f.base,
+      minutes: Number(f.minutes),
+      recovered: Boolean(f.recovered)
+    })
+  );
+
+  // Automatically calculate bidding range
+  form.oninput = () => {
+    const base = Number(form.elements.base.value);
+
+    const minimum = base * 0.80;
+    const maximum = base * 1.20;
+
+    form.querySelector("output").textContent =
+      "Bidding Range: " +
+      money(minimum) + " – " +
+      money(maximum) + " BDT/kg";
+  };
+
+  form.oninput();
+}
+
+
+// Buyer places a bid
+
+function bidOnLot(r) {
+  const form = edit(
+    "Bid on " + r.lot_group,
+
+    `<p>
+      Crop: ${escapeHTML(r.crop_name)}<br>
+      Quantity: ${money(r.quantity)} kg<br>
+      Current Highest: ${money(r.highest)} BDT/kg<br>
+      Minimum Next Bid: ${money(r.next)} BDT/kg<br>
+      Maximum Bid: ${money(r.max_price)} BDT/kg
+    </p>
+
+    <p>
+      Minimum increment: ৳1 per kg.<br>
+      If less than ৳1 remains, bid the maximum.<br>
+      First buyer reaching the maximum wins.
+    </p>` +
+
+    numberField(
+      "price",
+      "Your Bid per kg (BDT)",
+      r.next,
+      r.max_price,
+      r.next
+    ) +
+
+    "<output></output>",
+
+    "Place Bid",
+
+    (f) => api("lots/bid", "POST", {
+      auction_id: r.auction_id,
+      price: f.price
+    })
+  );
+
+  // Automatically calculate total price
+  form.oninput = () => {
+    const price = Number(form.elements.price.value);
+    const quantity = Number(r.quantity);
+
+    const total = price * quantity;
+
+    form.querySelector("output").textContent =
+      "Total Amount: ৳" + money(total);
+  };
+
+  form.oninput();
 }
 
 // Lot names are stored in inspection rows. A new name creates a group on save.

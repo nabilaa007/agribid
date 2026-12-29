@@ -1,3 +1,4 @@
+import feature7
 import hashlib
 import secrets
 import mysql.connector
@@ -262,12 +263,6 @@ class FlagUpdateRequest(BaseModel):
     is_flagged: bool
     flag_reason: str = ""
 
-class LotAssignRequest(BaseModel):
-    lot_group: str
-
-class LotBidRequest(BaseModel):
-    lot_group: str
-    total_bid_amount: float
 
 @app.get("/api/crops-with-rules")
 def get_crops_with_rules(user=Depends(get_current_user)):
@@ -373,6 +368,7 @@ def verify_crop(data: InspectionRequest, user=Depends(get_current_user)):
     conn = get_db()
     cur = conn.cursor()
     try:
+        feature7.guard_inspection(cur, data)
         cur.execute("""
             INSERT INTO Crop_Quality
                 (officer_id, crop_id, inspection_date, verified_quantity, verified_grade, remarks, LOT_group)
@@ -524,129 +520,7 @@ def update_bid_flag(bid_id: int, data: FlagUpdateRequest, user=Depends(get_curre
 # ==========================================
 # FEATURE 7 (Member 3): Crop Lot Aggregation & Combined Bidding
 # ==========================================
-@app.get("/api/lots")
-def get_aggregated_lots(user=Depends(get_current_user)):
-    conn = get_db()
-    cur = conn.cursor(dictionary=True)
-    try:
-        cur.execute("""
-            SELECT q.LOT_group AS lot_group,
-                   c.crop_id,
-                   c.crop_name,
-                   c.unit,
-                   COUNT(q.inspection_id) AS batch_count,
-                   ROUND(SUM(q.verified_quantity), 2) AS total_quantity,
-                   GROUP_CONCAT(DISTINCT q.verified_grade ORDER BY q.verified_grade SEPARATOR ', ') AS grades,
-                   r.reference_price,
-                   r.min_bid_increment,
-                   ROUND(r.reference_price * (r.min_price_percent / 100), 2) AS min_allowed_price,
-                   ROUND(r.reference_price * (r.max_price_percent / 100), 2) AS max_allowed_price,
-                   (NOW() > DATE_ADD(r.effective_date, INTERVAL r.max_bidding_duration HOUR)) AS is_expired,
-                   COALESCE((SELECT MAX(b.bid_amount) FROM Bid b WHERE b.crop_id = c.crop_id), 0) AS highest_unit_bid
-            FROM Crop_Quality q
-            JOIN Crop_Category c ON q.crop_id = c.crop_id
-            JOIN Bid_Rules r ON c.crop_id = r.crop_id AND r.is_active = TRUE
-            WHERE q.LOT_group IS NOT NULL AND TRIM(q.LOT_group) <> ''
-            GROUP BY q.LOT_group, c.crop_id, c.crop_name, c.unit,
-                     r.reference_price, r.min_bid_increment,
-                     r.min_price_percent, r.max_price_percent,
-                     r.effective_date, r.max_bidding_duration
-            ORDER BY c.crop_id, q.LOT_group
-        """)
-        lots = cur.fetchall()
-        for lot in lots:
-            qty = float(lot["total_quantity"])
-            highest = float(lot["highest_unit_bid"])
-            min_allowed = float(lot["min_allowed_price"])
-            max_allowed = float(lot["max_allowed_price"])
-            min_inc = float(lot["min_bid_increment"])
-
-            min_next_unit = round(highest + min_inc, 2) if highest > 0 else min_allowed
-            lot["min_next_unit_bid"] = min_next_unit
-            lot["min_next_total_bid"] = round(min_next_unit * qty, 2)
-            lot["max_total_bid"] = round(max_allowed * qty, 2)
-            lot["current_lot_value"] = round((highest if highest > 0 else float(lot["reference_price"])) * qty, 2)
-        return lots
-    finally:
-        cur.close()
-        conn.close()
-
-@app.patch("/api/inspections/{inspection_id}/lot")
-def assign_inspection_lot(inspection_id: int, data: LotAssignRequest, user=Depends(get_current_user)):
-    if user["role"] not in ("Krishi Officer", "UNO"):
-        raise HTTPException(status_code=403, detail="Only Krishi Officer or UNO can assign lot groups")
-
-    new_lot = data.lot_group.strip()
-    if not new_lot:
-        raise HTTPException(status_code=400, detail="LOT group name cannot be empty")
-
-    conn = get_db()
-    cur = conn.cursor(dictionary=True)
-    try:
-        cur.execute("SELECT inspection_id, crop_id, LOT_group FROM Crop_Quality WHERE inspection_id = %s", (inspection_id,))
-        existing = cur.fetchone()
-        if not existing:
-            raise HTTPException(status_code=404, detail="Inspection record not found")
-
-        cur.execute(
-            "SELECT DISTINCT crop_id FROM Crop_Quality WHERE LOT_group = %s AND crop_id <> %s",
-            (new_lot, existing["crop_id"])
-        )
-        if cur.fetchone():
-            raise HTTPException(status_code=400, detail=f"LOT '{new_lot}' already belongs to a different crop!")
-
-        cur.execute("UPDATE Crop_Quality SET LOT_group = %s WHERE inspection_id = %s", (new_lot, inspection_id))
-        cur.execute(
-            "INSERT INTO AuditLog (user_id, action, table_name, old_value, new_value) VALUES (%s, %s, %s, %s, %s)",
-            (user["user_id"], "ASSIGN_LOT", "Crop_Quality",
-             f"inspection_id={inspection_id}, lot={existing['LOT_group']}",
-             f"inspection_id={inspection_id}, lot={new_lot}")
-        )
-        conn.commit()
-        return {"message": f"Batch #{inspection_id} assigned to {new_lot}."}
-    finally:
-        cur.close()
-        conn.close()
-
-@app.post("/api/lots/bid")
-def place_combined_lot_bid(data: LotBidRequest, user=Depends(get_current_user)):
-    if user["role"] != "Buyer":
-        raise HTTPException(status_code=403, detail="Only Buyers can place combined lot bids")
-    if data.total_bid_amount <= 0:
-        raise HTTPException(status_code=400, detail="Total combined bid must be positive")
-
-    conn = get_db()
-    cur = conn.cursor(dictionary=True)
-    try:
-        cur.execute("""
-            SELECT crop_id, ROUND(SUM(verified_quantity), 2) AS total_qty
-            FROM Crop_Quality
-            WHERE LOT_group = %s
-            GROUP BY crop_id
-        """, (data.lot_group,))
-        lot = cur.fetchone()
-        if not lot or float(lot["total_qty"]) <= 0:
-            raise HTTPException(status_code=404, detail="Aggregated lot not found")
-
-        total_qty = float(lot["total_qty"])
-        unit_bid = round(data.total_bid_amount / total_qty, 2)
-
-        result = validate_and_insert_bid(
-            cur,
-            user,
-            lot["crop_id"],
-            unit_bid,
-            lot_info={
-                "lot_group": data.lot_group,
-                "total_qty": total_qty,
-                "total_bid_amount": data.total_bid_amount
-            }
-        )
-        conn.commit()
-        return result
-    finally:
-        cur.close()
-        conn.close()
+feature7.register(app, get_db, get_current_user)
 
 # ==========================================
 # FEATURE 8 (Member 3): Supply, Demand & Price Reports

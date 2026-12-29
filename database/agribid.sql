@@ -127,6 +127,45 @@ CREATE TABLE Payment (
     FOREIGN KEY (buyer_id) REFERENCES Buyer(user_id),
     FOREIGN KEY (uno_id) REFERENCES UNO(user_id)
 );
+-- 12. Lot_Auction (Feature 7)
+CREATE TABLE IF NOT EXISTS Lot_Auction (
+    auction_id INT AUTO_INCREMENT PRIMARY KEY,
+    lot_group VARCHAR(50) NOT NULL,
+    crop_id INT NOT NULL,
+    quantity DECIMAL(16,2) NOT NULL,
+    min_price DECIMAL(12,2) NOT NULL,
+    max_price DECIMAL(12,2) NOT NULL,
+    deadline DATETIME NOT NULL,
+    recovered BOOLEAN NOT NULL DEFAULT FALSE,
+    highest DECIMAL(12,2) NULL,
+    leader_id INT NULL,
+
+    INDEX (lot_group, auction_id),
+
+    FOREIGN KEY (crop_id)
+        REFERENCES Crop_Category(crop_id),
+
+    FOREIGN KEY (leader_id)
+        REFERENCES Buyer(user_id)
+) ENGINE=InnoDB;
+
+
+-- 13. Lot_Bid (Feature 7)
+CREATE TABLE IF NOT EXISTS Lot_Bid (
+    bid_id INT AUTO_INCREMENT PRIMARY KEY,
+    auction_id INT NOT NULL,
+    buyer_id INT NOT NULL,
+    price DECIMAL(12,2) NOT NULL,
+    bid_time DATETIME DEFAULT CURRENT_TIMESTAMP,
+
+    INDEX (auction_id, bid_id),
+
+    FOREIGN KEY (auction_id)
+        REFERENCES Lot_Auction(auction_id),
+
+    FOREIGN KEY (buyer_id)
+        REFERENCES Buyer(user_id)
+) ENGINE=InnoDB;
 
 -- ==========================================
 -- SAMPLE DATA (All passwords are: 123456)
@@ -154,7 +193,7 @@ INSERT INTO Krishi_Officer (user_id, area) VALUES
 INSERT INTO Crop_Category (uno_id, crop_name, category, unit) VALUES
 (1, 'Miniket Rice', 'Grain', 'kg'),
 (1, 'Munshiganj Potato', 'Vegetable', 'kg'),
-(1, 'Pabna Onion', 'Spice', 'kg')
+(1, 'Pabna Onion', 'Spice', 'kg'),
 (1, 'Bogura Red Chili', 'Spice', 'kg')
 ;
 
@@ -165,10 +204,10 @@ INSERT INTO Crop_Quality (officer_id, crop_id, inspection_date, verified_quantit
 (2, 3, '2026-12-09', 400.00, 'Grade A', 'Dry bulb, export quality', 'LOT-ONI-01');
 
 INSERT INTO Bid_Rules (crop_id, uno_id, min_bid_increment, max_bidding_duration, min_price_percent, max_price_percent, reference_price, effective_date, is_active) VALUES
-(1, 1, 2.00, 48, 90.00, 120.00, 70.00, 'CURDATE()', TRUE),
-(2, 1, 1.50, 48, 85.00, 115.00, 40.00, 'CURDATE()', TRUE),
-(3, 1, 3.00, 24, 90.00, 125.00, 95.00, 'CURDATE()', TRUE)
-(4, 1, 5.00, 48, 90.00, 120.00, 180.00,'CURDATE()', TRUE);
+(1, 1, 2.00, 48, 90.00, 120.00, 70.00, CURDATE(), TRUE),
+(2, 1, 1.50, 48, 85.00, 115.00, 40.00, CURDATE(), TRUE),
+(3, 1, 3.00, 24, 90.00, 125.00, 95.00, CURDATE(), TRUE),
+(4, 1, 5.00, 48, 90.00, 120.00, 180.00, CURDATE(), TRUE);
 
 INSERT INTO Bid (buyer_id, crop_id, uno_id, bid_amount, is_flagged, flag_reason) VALUES
 (3, 1, 1, 68.00, FALSE, NULL),

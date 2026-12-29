@@ -12,7 +12,6 @@ let user,
   page,
   revision = 0,
   bidTab = "All bids",
-  category = "All",
   selectedCrop = "";
 const buyer = () => user.role === "Buyer";
 const uno = () => user.role === "UNO";
@@ -90,7 +89,7 @@ function signOutView(reason) {
 function start(account) {
   if (!Object.hasOwn(menus, account.role)) return signOutView("No dashboard for this role.");
   user = account;
-  category = "All";
+
   selectedCrop = "";
   bidTab = "All bids";
   $("loginBox").hidden = true;
@@ -881,103 +880,151 @@ async function prices(box, live) {
       );
   });
 }
+// Display crop market and lot auction reports
 async function reports(box, live) {
-  const data = await api("reports/market?category=" + encodeURIComponent(category));
+
+  const crops = await api("reports/market");
+  const lots = await api("lots");
+
   if (!live()) return;
-  const s = data.summary;
-  box.innerHTML =
-    `<div class="bar"><label>Crop category<select id="category">${["All", ...data.categories]
-      .map((c) => `<option>${escapeHTML(c)}</option>`)
-      .join(
-        "",
-      )}</select></label><button id="csv" ${data.crop_report.length ? "" : "disabled"}>Download CSV</button></div>` +
-    table(
-      ["Crops", "Supply (kg)", "Bids", "Flagged", "Estimated value (BDT)"],
-      [
-        [
-          Number(s.total_crops),
-          Number(s.total_supply),
-          Number(s.total_bids),
-          Number(s.flagged_bids),
-          money(s.estimated_market_value),
-        ],
-      ],
-    ) +
-    "<h3>Supply, demand & prices</h3>" +
-    table(
-      [
-        "Crop",
-        "Category",
-        "Supply",
-        "Batches / lots",
-        "Bids / buyers",
-        "Demand",
-        "Ref / avg / max",
-        "Spread",
-        "Value (BDT)",
-      ],
-      data.crop_report.map((r) => [
-        escapeHTML(r.crop_name),
-        escapeHTML(r.category),
-        escapeHTML(r.total_supply + " " + r.unit),
-        Number(r.verified_batches) + " / " + Number(r.active_lots),
-        Number(r.total_bids) + " / " + Number(r.unique_buyers),
-        escapeHTML(r.demand_level),
-        [r.reference_price, r.avg_bid_price, r.max_bid_price].map(money).join(" / "),
-        money(r.price_spread),
-        money(r.estimated_value),
-      ]),
-    ) +
-    "<h3>All categories</h3><p>Category totals and payments cover the whole market regardless of the filter.</p>" +
-    table(
-      ["Category", "Crops", "Supply (kg)", "Bids", "Average bid", "Value (BDT)"],
-      data.category_summary.map((c) => [
-        escapeHTML(c.category),
-        Number(c.crop_count),
-        Number(c.total_supply),
-        Number(c.total_bids),
-        money(c.avg_bid_price),
-        money(c.estimated_value),
-      ]),
-    ) +
-    `<p>Paid: ${money(s.paid_payments)} BDT · Pending: ${money(s.pending_payments)} BDT</p>`;
-  $("category").value = category;
-  $("category").onchange = (e) => {
-    category = e.target.value;
-    show("reports");
-  };
-  $("csv").onclick = () => downloadReportCSV(data.crop_report);
-}
-function downloadReportCSV(rows) {
-  const keys = [
-    "crop_name",
-    "category",
-    "unit",
-    "verified_batches",
-    "total_supply",
-    "active_lots",
-    "total_bids",
-    "unique_buyers",
-    "demand_level",
-    "reference_price",
-    "avg_bid_price",
-    "min_bid_price",
-    "max_bid_price",
-    "price_spread",
-    "estimated_value",
+
+
+  // Prepare crop market report
+  const cropHeaders = [
+    "Crop",
+    "Total Supply",
+    "Total Bids",
+    "Demand",
+    "Average Bid",
+    "Highest Bid"
   ];
+
+  const cropRows = crops.map((r) => [
+    r.crop_name,
+    money(r.total_supply) + " " + r.unit,
+    r.total_bids,
+    r.demand,
+    money(r.avg_bid),
+    money(r.highest_bid)
+  ]);
+
+
+  // Prepare lot auction report
+  const lotHeaders = [
+    "Lot Name",
+    "Crop",
+    "Quantity",
+    "Highest Bid/kg",
+    "Total BDT",
+    "Status"
+  ];
+
+  const lotRows = lots
+    .filter((r) => r.auction_id)
+    .map((r) => [
+      r.lot_group,
+      r.crop_name,
+      money(r.quantity) + " " + r.unit,
+      money(r.highest),
+      money(r.total),
+      r.status
+    ]);
+
+
+  // Display both reports
+  box.innerHTML = `
+
+    <h3>Crop Market Report</h3>
+
+    <p>
+      Verified supply, demand and bidding prices.
+      Prices are in BDT per unit.
+    </p>
+
+    ${table(
+      cropHeaders,
+      cropRows.map(row => row.map(escapeHTML))
+    )}
+
+    <button id="cropCSV">
+      Download Crop Report
+    </button>
+
+    <br><br><hr><br>
+
+    <h3>Lot Auction Report</h3>
+
+    <p>
+      Latest auction details and bidding results for each lot.
+    </p>
+
+    ${table(
+      lotHeaders,
+      lotRows.map(row => row.map(escapeHTML)),
+      "No auctions found."
+    )}
+
+    <button id="lotCSV">
+      Download Lot Report
+    </button>
+
+  `;
+
+
+  // Download crop report
+  $("cropCSV").onclick = () => {
+    downloadReportCSV(
+      cropHeaders,
+      cropRows,
+      "Crop_Market_Report.csv"
+    );
+  };
+
+
+  // Download lot report
+  $("lotCSV").onclick = () => {
+    downloadReportCSV(
+      lotHeaders,
+      lotRows,
+      "Lot_Auction_Report.csv"
+    );
+  };
+
+}
+
+
+// Download report as a CSV file
+function downloadReportCSV(headers, rows, filename) {
+
   function quote(value) {
+
     let text = String(value ?? "");
-    if (/^\s*[=+@-]/.test(text)) text = "'" + text;
+
+    if (/^\s*[=+@-]/.test(text)) {
+      text = "'" + text;
+    }
+
     return '"' + text.replaceAll('"', '""') + '"';
   }
-  const lines = [keys.join(","), ...rows.map((r) => keys.map((k) => quote(r[k])).join(","))];
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(
-    new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" }),
+
+  const data = [headers, ...rows];
+
+  const csv = data
+    .map(row => row.map(quote).join(","))
+    .join("\r\n");
+
+  const file = new Blob(
+    ["\uFEFF" + csv],
+    { type: "text/csv;charset=utf-8" }
   );
-  link.download = "agribid_market_report.csv";
+
+  const link = document.createElement("a");
+
+  link.href = URL.createObjectURL(file);
+  link.download = filename;
+
   link.click();
+
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 

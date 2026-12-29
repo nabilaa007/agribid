@@ -1,4 +1,4 @@
-import feature7
+import lots
 import report
 import hashlib
 import secrets
@@ -369,7 +369,7 @@ def verify_crop(data: InspectionRequest, user=Depends(get_current_user)):
     conn = get_db()
     cur = conn.cursor()
     try:
-        feature7.guard_inspection(cur, data)
+        lots.guard_inspection(cur, data)
         cur.execute("""
             INSERT INTO Crop_Quality
                 (officer_id, crop_id, inspection_date, verified_quantity, verified_grade, remarks, LOT_group)
@@ -521,7 +521,7 @@ def update_bid_flag(bid_id: int, data: FlagUpdateRequest, user=Depends(get_curre
 # ==========================================
 # FEATURE 7 (Member 3): Crop Lot Aggregation & Combined Bidding
 # ==========================================
-feature7.register(app, get_db, get_current_user)
+lots.register(app, get_db, get_current_user)
 
 # ==========================================
 # FEATURE 8 (Member 3): Supply, Demand & Price Reports
